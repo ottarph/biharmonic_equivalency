@@ -18,6 +18,16 @@ cell_type = [
     dfx.mesh.CellType.quadrilateral,
 ][0]
 N = 40
+
+
+p = 3
+m = 1
+
+UNIFORM_LOAD = True
+
+BC_TYPE = "Clamped"
+# BC_TYPE = "SimplySupported"
+
 square_mesh = dfx.mesh.create_unit_square(comm, N, N,
                                    cell_type=cell_type,
                                 #    diagonal=dfx.mesh.DiagonalType.crossed,
@@ -43,10 +53,7 @@ fdim = tdim - 1
 mesh.topology.create_connectivity(fdim, tdim)
 
 
-USE_MMS = True
 
-BC_TYPE = "Clamped"
-# BC_TYPE = "SimplySupported"
 k = dfx.fem.Constant(mesh, 0.5)
 x_ufl = ufl.SpatialCoordinate(mesh)
 if BC_TYPE == "Clamped":
@@ -58,23 +65,17 @@ g_exact = ufl.dot(ufl.grad(u_exact), ufl.FacetNormal(mesh))
 f_exact = -ufl.div(ufl.grad(-ufl.div(ufl.grad(u_exact))))
 
 
-UNIFORM_LOAD = True
+
 if UNIFORM_LOAD:
     f_exact = dfx.fem.Constant(mesh, 1.0)
+    g_exact = dfx.fem.Constant(mesh, 0.0)
 
 val = np.sqrt(dfx.fem.assemble_scalar(dfx.fem.form(g_exact**2 * ufl.ds)))
 print(f"||g_exact||_L^2(boundary): {val:.2e}")
 
 
-if not USE_MMS:
-    f_exact = dfx.fem.Constant(mesh, 1.0)
-    if BC_TYPE == "Clamped":
-        g_exact = dfx.fem.Constant(mesh, 0.0)
 
 
-
-p = 2
-m = 1
 Uspace = dfx.fem.functionspace(mesh, ("CG", p+m))
 Sigma_el = basix.ufl.element("HHJ", mesh.basix_cell(), p, shape=(2, 2))
 Sigmaspace = dfx.fem.functionspace(mesh, Sigma_el)
@@ -167,7 +168,7 @@ linprob = dfpetsc.LinearProblem(a_b, L_b, bcs=bcs, petsc_options_prefix="hhj_bih
 
 linprob.solve()
 sigmah, uh = linprob.u
-
+uh.name = "uh_hhj"
 
 
 policy = dfx.io.VTXMeshPolicy.update
@@ -178,12 +179,21 @@ S_write_space = dfx.fem.functionspace(mesh, ("DG", p, (2, 2)))
 sigma_write = dfx.fem.Function(S_write_space, name="sigma")
 writer_S = dfx.io.VTXWriter(comm, "output/hhj_biharmonic_sigma.bp", [sigma_write], mesh_policy=policy)
 
+VisSpace = dfx.fem.functionspace(mesh, ("DG", 2))
+vis = dfx.fem.Function(VisSpace)
+writer_vis = dfx.io.VTXWriter(mesh.comm, "output/hhj_biharmonic_vis.bp", [vis], mesh_policy=policy)
+
 
 writer.write(0)
 
 
 sigma_write.interpolate(dfx.fem.Expression(sigmah, S_write_space.element.interpolation_points))
 writer_S.write(0)
+
+vis.interpolate(dfx.fem.Expression(-ufl.div(ufl.grad(uh)), VisSpace.element.interpolation_points))
+writer_vis.write(0)
+vis.interpolate(dfx.fem.Expression(-ufl.tr(sigmah), VisSpace.element.interpolation_points))
+writer_vis.write(1)
 
 t = ufl.as_vector([-n[1], n[0]])
 

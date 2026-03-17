@@ -8,6 +8,13 @@ import matplotlib.pyplot as plt
 
 N = 40
 
+p = 3
+
+BC_type = "Clamped"
+# BC_type = "SimplySupported"
+
+UNIFORM_LOAD = True
+
 cell_type = [
     dfx.mesh.CellType.triangle,
     dfx.mesh.CellType.quadrilateral,
@@ -29,10 +36,9 @@ mesh, *_ = dfx.mesh.create_submesh(square_mesh, square_mesh.topology.dim, L_enti
 mesh.topology.create_connectivity(mesh.topology.dim, mesh.topology.dim - 1)
 mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
 
-BC_type = "Clamped"
-BC_type = "SimplySupported"
 
-p = 3
+
+
 
 print(f"{BC_type = }, {N = }, {p = }")
 
@@ -51,7 +57,7 @@ f = -ufl.div(ufl.grad(v_exact))
 g = ufl.dot(ufl.grad(u_exact), ufl.FacetNormal(mesh))
 
 
-UNIFORM_LOAD = True
+
 if UNIFORM_LOAD:
     f = dfx.fem.Constant(mesh, 1.0)
     g = dfx.fem.Constant(mesh, 0.0)
@@ -108,7 +114,7 @@ problem = dfpetsc.LinearProblem(ufl.extract_blocks(a), ufl.extract_blocks(L),
                                 bcs=bcs, petsc_options=petsc_opts, petsc_options_prefix=petsc_pref)
 
 uh, vh = problem.solve()
-uh.name = "u"
+uh.name = "u_cr"
 vh.name = "v"
 
 L2_error = np.sqrt(dfx.fem.assemble_scalar(dfx.fem.form((uh - u_exact)**2 * ufl.dx)))
