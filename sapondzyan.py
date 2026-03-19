@@ -12,10 +12,19 @@ def L_func(x):
     ))
 
 
+def part_clamp_marker(x):
+    return np.logical_or(
+        np.logical_and.reduce([np.isclose(x[0], 0.5), np.greater_equal(x[1], 0.5), np.less_equal(x[1], 1.0)]),
+        np.logical_and.reduce([np.isclose(x[1], 0.5), np.greater_equal(x[0], 0.5), np.less_equal(x[0], 1.0)]),
+    )
+
+
 mms_u_ex = {
     # Chosen so that the corresponding boundary conditions are homogeneous.
     "Clamped": lambda x: ufl.sin(2 * np.pi * x[0])**2 * ufl.sin(2 * np.pi * x[1])**2,
-    "SimplySupported": lambda x: ufl.sin(2 * np.pi * x[0]) * ufl.sin(2 * np.pi * x[1])
+    "SimplySupported": lambda x: ufl.sin(2 * np.pi * x[0]) * ufl.sin(2 * np.pi * x[1]),
+    # This one is only homogeneous in du/dn and -\Delta u for \Gamma_c and \Gamma_s respectively.
+    "PartClamp": lambda x: ufl.sin(1 * np.pi * x[0]) * ufl.sin(1 * np.pi * x[1]),
 }
 
 
@@ -38,6 +47,23 @@ def CR_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     u, v = ufl.TrialFunctions(MixedSpace)
     du, dv = ufl.TestFunctions(MixedSpace)
 
+    marks ={"clamp": 1, "simpl": 2}
+
+    clamp_ents = dfx.mesh.locate_entities_boundary(mesh, 1, part_clamp_marker)
+    simpl_ents = np.setdiff1d(dfx.mesh.exterior_facet_indices(mesh.topology), clamp_ents)
+
+    marked_facets = np.hstack([clamp_ents, simpl_ents])
+    marked_values = np.hstack([np.full_like(clamp_ents, marks["clamp"]),
+                            np.full_like(simpl_ents, marks["simpl"]),])
+    sorted_facets = np.argsort(marked_facets)
+    facet_tag = dfx.mesh.meshtags(
+        mesh, 1, marked_facets[sorted_facets], marked_values[sorted_facets]
+    )
+
+    ds = ufl.Measure("ds", domain=mesh, subdomain_data=facet_tag)
+    ds_clamp = ds(marks["clamp"])
+    ds_simpl = ds(marks["simpl"])
+
     a  = ufl.inner(ufl.grad(u), ufl.grad(dv)) * ufl.dx
     a -= v * dv * ufl.dx
     a += ufl.inner(ufl.grad(v), ufl.grad(du)) * ufl.dx
@@ -50,14 +76,16 @@ def CR_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     if bc_type == "Clamped":
         L += g * dv * ufl.ds
 
+    if bc_type == "PartClamp":
+        L += g * dv * ds_clamp
+
 
     bc_ents = dfx.mesh.exterior_facet_indices(mesh.topology)
     bc_dofs_U = dfx.fem.locate_dofs_topological(Uspace, mesh.topology.dim - 1, bc_ents)
-    bc_dofs_V = dfx.fem.locate_dofs_topological(Vspace, mesh.topology.dim - 1, bc_ents)
     u_D = dfx.fem.Function(Uspace)
     v_D = dfx.fem.Function(Vspace)
     u_bc = dfx.fem.dirichletbc(u_D, bc_dofs_U)
-    v_bc = dfx.fem.dirichletbc(v_D, bc_dofs_V)
+
 
     if not uniform_load:
         u_D.interpolate(dfx.fem.Expression(u_ex, Uspace.element.interpolation_points))
@@ -65,6 +93,15 @@ def CR_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
 
     bcs = [u_bc]
     if bc_type == "SimplySupported":
+        bc_ents_V = bc_ents
+        bc_dofs_V = dfx.fem.locate_dofs_topological(Vspace, mesh.topology.dim - 1, bc_ents_V)
+        v_bc = dfx.fem.dirichletbc(v_D, bc_dofs_V)
+        bcs.append(v_bc)
+    if bc_type == "PartClamp":
+        bc_not_ents_V = dfx.mesh.locate_entities_boundary(mesh, mesh.topology.dim - 1, part_clamp_marker)
+        bc_ents_V = np.setdiff1d(bc_ents, bc_not_ents_V)
+        bc_dofs_V = dfx.fem.locate_dofs_topological(Vspace, mesh.topology.dim - 1, bc_ents_V)
+        v_bc = dfx.fem.dirichletbc(v_D, bc_dofs_V)
         bcs.append(v_bc)
 
     petsc_pref = "L_biharm_cr_"
@@ -91,17 +128,17 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     if uniform_load:
         f = dfx.fem.Constant(mesh, 1.0)
         g = dfx.fem.Constant(mesh, 0.0)
-        h = dfx.fem.Constant(mesh, 0.0)
+        l = dfx.fem.Constant(mesh, 0.0)
 
     else:
         u_ex = mms_u_ex[bc_type](ufl.SpatialCoordinate(mesh)) * dfx.fem.Constant(mesh, 1.0)
         v_ex = -ufl.div(ufl.grad(u_ex))
         f = -ufl.div(ufl.grad(v_ex))
         g = ufl.dot(ufl.grad(u_ex), ufl.FacetNormal(mesh))
-        h = v_ex
+        l = v_ex
 
 
-    alpha = dfx.fem.Constant(mesh, 8.0e+0 * p**2)
+    alpha = dfx.fem.Constant(mesh, 2.0e+0 * p**2)
     h = ufl.CellDiameter(mesh)
     h_avg = (h("+") + h("-")) / 2.0
     n = ufl.FacetNormal(mesh)
@@ -110,7 +147,22 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     u = ufl.TrialFunction(Uspace)
     du = ufl.TestFunction(Uspace)
 
+    marks ={"clamp": 1, "simpl": 2}
 
+    clamp_ents = dfx.mesh.locate_entities_boundary(mesh, 1, part_clamp_marker)
+    simpl_ents = np.setdiff1d(dfx.mesh.exterior_facet_indices(mesh.topology), clamp_ents)
+
+    marked_facets = np.hstack([clamp_ents, simpl_ents])
+    marked_values = np.hstack([np.full_like(clamp_ents, marks["clamp"]),
+                            np.full_like(simpl_ents, marks["simpl"]),])
+    sorted_facets = np.argsort(marked_facets)
+    facet_tag = dfx.mesh.meshtags(
+        mesh, 1, marked_facets[sorted_facets], marked_values[sorted_facets]
+    )
+
+    ds = ufl.Measure("ds", domain=mesh, subdomain_data=facet_tag)
+    ds_clamp = ds(marks["clamp"])
+    ds_simpl = ds(marks["simpl"])
     
     a  = ufl.div(ufl.grad(u)) * ufl.div(ufl.grad(du)) * ufl.dx
     a += alpha / h_avg * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
@@ -129,7 +181,17 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
         L += alpha / h * g * ufl.dot(ufl.grad(du), n) * ufl.ds
 
     if bc_type == "SimplySupported":
-        L -= h * ufl.dot(ufl.grad(du), n) * ufl.ds
+        L -= l * ufl.dot(ufl.grad(du), n) * ufl.ds
+
+    if bc_type == "PartClamp":
+        a += -ufl.div(ufl.grad(u)) * ufl.dot(ufl.grad(du), n) * ds_clamp
+        a += -ufl.div(ufl.grad(du)) * ufl.dot(ufl.grad(u), n) * ds_clamp
+        a += alpha / h * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ds_clamp
+
+        L += -ufl.div(ufl.grad(du)) * g * ds_clamp
+        L += alpha / h * g * ufl.dot(ufl.grad(du), n) * ds_clamp
+
+        L -= l * ufl.dot(ufl.grad(du), n) * ds_simpl
         
 
     bc_ents = dfx.mesh.exterior_facet_indices(mesh.topology)
@@ -170,15 +232,32 @@ def HHJ_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) ->
     if uniform_load:
         f = dfx.fem.Constant(mesh, 1.0)
         g = dfx.fem.Constant(mesh, 0.0)
-        h = dfx.fem.Constant(mesh, 0.0)
+        l = dfx.fem.Constant(mesh, 0.0)
 
     else:
         u_ex = mms_u_ex[bc_type](ufl.SpatialCoordinate(mesh)) * dfx.fem.Constant(mesh, 1.0)
         v_ex = -ufl.div(ufl.grad(u_ex))
         f = -ufl.div(ufl.grad(v_ex))
         g = ufl.dot(ufl.grad(u_ex), ufl.FacetNormal(mesh))
-        h = v_ex
+        l = v_ex
 
+    # Mesh tags for boundary conditions
+    marks = {"clamp": 1, "simpl": 2}
+
+    clamp_ents = dfx.mesh.locate_entities_boundary(mesh, 1, part_clamp_marker)
+    simpl_ents = np.setdiff1d(dfx.mesh.exterior_facet_indices(mesh.topology), clamp_ents)
+
+    marked_facets = np.hstack([clamp_ents, simpl_ents])
+    marked_values = np.hstack([np.full_like(clamp_ents, marks["clamp"]),
+                               np.full_like(simpl_ents, marks["simpl"])])
+    sorted_facets = np.argsort(marked_facets)
+    facet_tag = dfx.mesh.meshtags(
+        mesh, 1, marked_facets[sorted_facets], marked_values[sorted_facets]
+    )
+
+    ds = ufl.Measure("ds", domain=mesh, subdomain_data=facet_tag)
+    ds_clamp = ds(marks["clamp"])
+    ds_simpl = ds(marks["simpl"])
 
     MixedSpace = ufl.MixedFunctionSpace(Sigmaspace, Uspace)
     sigma, u = ufl.TrialFunctions(MixedSpace)
@@ -210,9 +289,6 @@ def HHJ_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) ->
         # Do not need to remove the boundary integral containing ufl.dot(ufl.grad(u), n) 
         # because the test function component tau_nn is free on the boundary, thus leaving
         # the boundary integral forces homogeneous neumann.
-
-        # a -=         ufl.dot(ufl.dot(tau, n), n) * ufl.dot(ufl.grad(u), n) * ufl.ds
-        
         L -= ufl.dot(ufl.dot(tau, n), n) * g * ufl.ds
 
     if bc_type == "SimplySupported":
@@ -221,10 +297,18 @@ def HHJ_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) ->
         # Also for test function, since we apply a Dirichlet bc on the normal-normal component of sigma:
         a -= ufl.dot(ufl.dot(tau, n), n) * ufl.dot(ufl.grad(u), n) * ufl.ds
 
+    if bc_type == "PartClamp":
+        # Remove boundary integrals on the simply supported portion
+        a -= ufl.dot(ufl.dot(sigma, n), n) * ufl.dot(ufl.grad(v), n) * ds_simpl
+        a -= ufl.dot(ufl.dot(tau, n), n) * ufl.dot(ufl.grad(u), n) * ds_simpl
+        
+        # Inhomogeneous Neumann condition via tau on the clamped portion
+        L -= ufl.dot(ufl.dot(tau, n), n) * g * ds_clamp
+
 
     if bc_type == "SimplySupported" and not uniform_load:
         assert np.isclose(dfx.fem.assemble_scalar(
-            dfx.fem.form(h * ufl.ds)
+            dfx.fem.form(l * ufl.ds)
         ), 0.0, atol=1e-12), "HHJ with simply supported conditions has only been tested for homogeneous stress conditions."
 
 
@@ -233,17 +317,23 @@ def HHJ_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) ->
     u_D = dfx.fem.Function(Uspace)
     u_bc = dfx.fem.dirichletbc(u_D, u_bc_dofs)
 
-    S_bc_dofs = dfx.fem.locate_dofs_topological(Sigmaspace, 1, bc_ents)
     S_D = dfx.fem.Function(Sigmaspace)
-    S_bc = dfx.fem.dirichletbc(S_D, S_bc_dofs)
 
     if not uniform_load:
         u_D.interpolate(dfx.fem.Expression(u_ex, Uspace.element.interpolation_points))
 
     bcs = [u_bc]
+    
     if bc_type == "SimplySupported":
+        S_bc_dofs = dfx.fem.locate_dofs_topological(Sigmaspace, 1, bc_ents)
+        S_bc = dfx.fem.dirichletbc(S_D, S_bc_dofs)
         bcs.append(S_bc)
-
+        
+    if bc_type == "PartClamp":
+        # Apply the Dirichlet BC on Sigma ONLY to the simply supported boundaries
+        S_bc_dofs = dfx.fem.locate_dofs_topological(Sigmaspace, 1, simpl_ents)
+        S_bc = dfx.fem.dirichletbc(S_D, S_bc_dofs)
+        bcs.append(S_bc)
 
 
     petsc_pref = "L_biharm_HHJ_"
@@ -272,8 +362,8 @@ def main():
 
     import pyvista as pv
 
-    N = 40
-    p = 3
+    N = 80
+    p = 2
 
     cell_type = [
         # HHJ only works with triangles
@@ -298,11 +388,19 @@ def main():
     output_figure_dir = Path("output/sapondzyan_figs")
     output_figure_dir.mkdir(parents=True, exist_ok=True)
 
-    for solver in [CR_biharm, DG_biharm, HHJ_biharm]:
-        for bc_type in ["Clamped", "SimplySupported"]:
-            for uniform_load in [True, False]:
+    policy = dfx.io.VTXMeshPolicy.update
+    out_path = "output/sapondzyan.bp"
+    uh_write_cr = dfx.fem.Function(Uspace, name="u_cr")
+    uh_write_dg = dfx.fem.Function(Uspace, name="u_dg")
+    uh_write_hhj = dfx.fem.Function(Uspace, name="u_hhj")
+    writer = dfx.io.VTXWriter(MPI.COMM_WORLD, out_path, [uh_write_cr, uh_write_dg, uh_write_hhj], mesh_policy=policy)
+    t = 0.0
+
+    for uniform_load in [False, True]:
+        for bc_type in ["Clamped", "SimplySupported", "PartClamp"]:
+            for solver in [CR_biharm, DG_biharm, HHJ_biharm]:
                 solver_name = solver.__name__[:-7]
-                print(f"solver: {solver_name}, {bc_type = }, {uniform_load = }")
+                print(f"solver: {solver_name}, {bc_type = }, {uniform_load = }, {t = }")
 
                 if uniform_load:
                     fig_name = "ul_"
@@ -310,6 +408,8 @@ def main():
                     fig_name = "mms_"
                 if bc_type == "Clamped":
                     fig_name += "clamp_"
+                elif bc_type == "PartClamp":
+                    fig_name += "partclamp_"
                 else:
                     fig_name += "simply_"
                 fig_name += f"{solver_name}"
@@ -317,6 +417,13 @@ def main():
 
 
                 u_h = solver(mesh, p, uniform_load, bc_type)
+
+                if solver_name == "CR":
+                    uh_write_cr.x.array[:] = u_h.x.array[:]
+                elif solver_name == "DG":
+                    uh_write_dg.x.array[:] = u_h.x.array[:]
+                elif solver_name == "HHJ":
+                    uh_write_hhj.x.array[:] = u_h.x.array[:]
 
 
                 grid.point_data["u"] = u_h.x.array
@@ -345,8 +452,10 @@ def main():
 
                 plotter_2d.close()
 
+            writer.write(t)
+            t += 1.0
 
-
+    writer.close()
 
     return
 
