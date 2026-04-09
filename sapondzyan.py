@@ -18,6 +18,21 @@ def part_clamp_marker(x):
         np.logical_and.reduce([np.isclose(x[1], 0.5), np.greater_equal(x[0], 0.5), np.less_equal(x[0], 1.0)]),
     )
 
+PART_CLAMP_BOUNDS = [0.5, 1.0]
+def part_clamp_marker(x):
+    return np.logical_or(
+        np.logical_and.reduce([
+            np.isclose(x[0], PART_CLAMP_BOUNDS[0]), 
+            np.greater_equal(x[1], PART_CLAMP_BOUNDS[0]), 
+            np.less_equal(x[1], PART_CLAMP_BOUNDS[1]),
+            ]),
+        np.logical_and.reduce([
+            np.isclose(x[1], PART_CLAMP_BOUNDS[0]), 
+            np.greater_equal(x[0], PART_CLAMP_BOUNDS[0]), 
+            np.less_equal(x[0], PART_CLAMP_BOUNDS[1]), 
+            ]),
+    )
+
 
 mms_u_ex = {
     # Chosen so that the corresponding boundary conditions are homogeneous.
@@ -364,8 +379,11 @@ def main():
 
     import pyvista as pv
 
-    N = 80
+    N = 60
     p = 2
+
+    PART_CLAMP_BOUNDS[1] = 0.5 + 1.0 / N
+    print(f"Using part clamp bounds: {PART_CLAMP_BOUNDS}")
 
     cell_type = [
         # HHJ only works with triangles
@@ -398,28 +416,58 @@ def main():
     writer = dfx.io.VTXWriter(MPI.COMM_WORLD, out_path, [uh_write_cr, uh_write_dg, uh_write_hhj], mesh_policy=policy)
     t = 0.0
 
-    for uniform_load in [False, True]:
+    solutions = {solver: None for solver in [CR_biharm, DG_biharm, HHJ_biharm]}
+
+    # Define the three points making up your two segments
+    # Note: Z-coordinate is set to 0.0
+    corner_points = [
+        (PART_CLAMP_BOUNDS[0], PART_CLAMP_BOUNDS[1], 0.0),  # Top of the vertical segment
+        (PART_CLAMP_BOUNDS[0], PART_CLAMP_BOUNDS[0], 0.0),  # The reentrant corner
+        (PART_CLAMP_BOUNDS[1], PART_CLAMP_BOUNDS[0], 0.0)   # Right side of the horizontal segment
+    ]
+
+    # Create a continuous line through these points
+    highlight_line = pv.MultipleLines(points=corner_points)
+
+    for uniform_load in [True, False]:
         for bc_type in ["Clamped", "SimplySupported", "PartClamp"]:
-            for solver in [CR_biharm, DG_biharm, HHJ_biharm]:
+            
+            # Determine base filename prefixes
+            prefix = "ul_" if uniform_load else "mms_"
+            if bc_type == "Clamped":
+                bc_str = "clamp_"
+            elif bc_type == "PartClamp":
+                bc_str = "partclamp_"
+            else:
+                bc_str = "simply_"
+                
+            # 1. Initialize the multi-plotter for the 3 solvers
+            # Adjust window_size as needed to maintain aspect ratios side-by-side
+            plotter_multi = pv.Plotter(shape=(1, 3), off_screen=True, window_size=[3000, 1000])
+
+            global_min, global_max = np.inf, -np.inf  # To track global color limits across solvers
+
+            for i, solver in enumerate([CR_biharm, DG_biharm, HHJ_biharm]):
                 solver_name = solver.__name__[:-7]
                 print(f"solver: {solver_name}, {bc_type = }, {uniform_load = }, {t = }")
+                # Solve the PDE for the current solver and store the solution
+                u_h = solver(mesh, p, uniform_load, bc_type)
+                solutions[solver] = u_h
+                global_min = min(global_min, u_h.x.array.min())
+                global_max = max(global_max, u_h.x.array.max())
 
-                if uniform_load:
-                    fig_name = "ul_"
-                else:
-                    fig_name = "mms_"
-                if bc_type == "Clamped":
-                    fig_name += "clamp_"
-                elif bc_type == "PartClamp":
-                    fig_name += "partclamp_"
-                else:
-                    fig_name += "simply_"
-                fig_name += f"{solver_name}"
+            clim = (global_min, global_max)  # Set consistent color limits for all solvers
+
+            for i, solver in enumerate([CR_biharm, DG_biharm, HHJ_biharm]):
+                solver_name = solver.__name__[:-7]
+
+                fig_name = f"{prefix}{bc_str}{solver_name}"
                 save_path = output_figure_dir / fig_name
 
+                # Retrieve solution
+                u_h = solutions[solver]
 
-                u_h = solver(mesh, p, uniform_load, bc_type)
-
+                # Update writers
                 if solver_name == "CR":
                     uh_write_cr.x.array[:] = u_h.x.array[:]
                 elif solver_name == "DG":
@@ -427,32 +475,47 @@ def main():
                 elif solver_name == "HHJ":
                     uh_write_hhj.x.array[:] = u_h.x.array[:]
 
-
+                # Update PyVista grid
                 grid.point_data["u"] = u_h.x.array
                 grid.set_active_scalars("u")
 
+                # --- ORIGINAL LOGIC: Save individual solver figure ---
                 plotter_2d = pv.Plotter(off_screen=True)
-
-                plotter_2d.add_mesh(grid, show_edges=False, cmap="viridis",
-                                    show_scalar_bar=False)
+                plotter_2d.add_mesh(grid, show_edges=False, cmap="viridis", show_scalar_bar=False)
                 plotter_2d.view_xy()
-
-                plotter_2d.add_scalar_bar("u", 
-                                        title_font_size=20, 
-                                        label_font_size=16, 
-                                        color="black",
-                                        fmt="%.2e")
-
+                plotter_2d.add_scalar_bar("u", title_font_size=20, label_font_size=16, color="black", fmt="%.2e")
+                if bc_type == "PartClamp":
+                    # Add the highlight line to visually indicate the part of the boundary that is clamped in the PartClamp case
+                    plotter_2d.add_mesh(highlight_line, color="darkorange", line_width=5)
                 plotter_2d.set_background("white")
-
                 plotter_2d.save_graphic(save_path.with_suffix(".pdf"))
-
-
-                plotter_2d.screenshot(save_path.with_suffix(".png"), 
-                                    transparent_background=True, 
-                                    window_size=[2000, 2000])
-
+                plotter_2d.screenshot(save_path.with_suffix(".png"), transparent_background=True, window_size=[2000, 2000])
                 plotter_2d.close()
+
+                # --- NEW LOGIC: Add to multi-plotter ---
+                plotter_multi.subplot(0, i)
+                # CRITICAL: Use grid.copy() so subsequent solvers don't overwrite this subplot's data
+                plotter_multi.add_mesh(grid.copy(), clim=clim, show_edges=False, cmap="viridis", show_scalar_bar=False)
+                plotter_multi.view_xy()
+                
+                # Add a title to each subplot to distinguish the solvers
+                plotter_multi.add_text(f"{solver_name}", font_size=16, color="black", position="upper_edge")
+                if i == 1:
+                    plotter_multi.add_scalar_bar("u", title_font_size=20, label_font_size=16, color="black", fmt="%.2e", 
+                                                 position_x=0.2)
+                
+                if bc_type == "PartClamp":
+                    # Add the highlight line to visually indicate the part of the boundary that is clamped in the PartClamp case
+                    plotter_multi.add_mesh(highlight_line, color="darkorange", line_width=5)
+
+            # --- Save the combined multi-plotter figure ---
+            plotter_multi.set_background("white", all_renderers=True)
+            multi_fig_name = f"{prefix}{bc_str}comparison"
+            multi_save_path = output_figure_dir / multi_fig_name
+            
+            plotter_multi.save_graphic(multi_save_path.with_suffix(".pdf"))
+            plotter_multi.screenshot(multi_save_path.with_suffix(".png"), transparent_background=True)
+            plotter_multi.close()
 
             writer.write(t)
             t += 1.0
