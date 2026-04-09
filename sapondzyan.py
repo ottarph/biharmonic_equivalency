@@ -122,6 +122,7 @@ def CR_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
 
 
 def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> dfx.fem.Function:
+    from dg_optpar import get_dg_penalty_parameters
 
     Uspace = dfx.fem.functionspace(mesh, ("Lagrange", p))
 
@@ -138,9 +139,10 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
         l = v_ex
 
 
-    alpha = dfx.fem.Constant(mesh, 2.0e+0 * p**2)
-    h = ufl.CellDiameter(mesh)
-    h_avg = (h("+") + h("-")) / 2.0
+    a_val = 2.0e0
+    sigma, sigma_bound = get_dg_penalty_parameters(mesh, a_val, p)
+    
+    h = ufl.FacetArea(mesh)
     n = ufl.FacetNormal(mesh)
 
 
@@ -165,7 +167,7 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     ds_simpl = ds(marks["simpl"])
     
     a  = ufl.div(ufl.grad(u)) * ufl.div(ufl.grad(du)) * ufl.dx
-    a += alpha / h_avg * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
+    a += sigma / h("+") * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
     a -= ufl.avg(ufl.div(ufl.grad(u))) * ufl.jump(ufl.grad(du), n) * ufl.dS
     a -= ufl.avg(ufl.div(ufl.grad(du))) * ufl.jump(ufl.grad(u), n) * ufl.dS
 
@@ -175,10 +177,10 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     if bc_type == "Clamped":
         a += -ufl.div(ufl.grad(u)) * ufl.dot(ufl.grad(du), n) * ufl.ds
         a += -ufl.div(ufl.grad(du)) * ufl.dot(ufl.grad(u), n) * ufl.ds
-        a += alpha / h * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ufl.ds
+        a += sigma_bound / h * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ufl.ds
 
         L += -ufl.div(ufl.grad(du)) * g * ufl.ds
-        L += alpha / h * g * ufl.dot(ufl.grad(du), n) * ufl.ds
+        L += sigma_bound / h * g * ufl.dot(ufl.grad(du), n) * ufl.ds
 
     if bc_type == "SimplySupported":
         L -= l * ufl.dot(ufl.grad(du), n) * ufl.ds
@@ -186,10 +188,10 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     if bc_type == "PartClamp":
         a += -ufl.div(ufl.grad(u)) * ufl.dot(ufl.grad(du), n) * ds_clamp
         a += -ufl.div(ufl.grad(du)) * ufl.dot(ufl.grad(u), n) * ds_clamp
-        a += alpha / h * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ds_clamp
+        a += sigma_bound / h * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ds_clamp
 
         L += -ufl.div(ufl.grad(du)) * g * ds_clamp
-        L += alpha / h * g * ufl.dot(ufl.grad(du), n) * ds_clamp
+        L += sigma_bound / h * g * ufl.dot(ufl.grad(du), n) * ds_clamp
 
         L -= l * ufl.dot(ufl.grad(du), n) * ds_simpl
         
