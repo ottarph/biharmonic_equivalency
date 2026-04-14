@@ -137,7 +137,7 @@ def CR_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
 
 
 def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> dfx.fem.Function:
-    from dg_optpar import get_dg_penalty_parameters
+    from dg_optpar import get_dg_penalty_parameters_triangle
 
     Uspace = dfx.fem.functionspace(mesh, ("Lagrange", p))
 
@@ -155,7 +155,7 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
 
 
     a_val = 2.0e0
-    sigma, sigma_bound = get_dg_penalty_parameters(mesh, a_val, p)
+    sigma, sigma_bound = get_dg_penalty_parameters_triangle(mesh, a_val, p)
     
     h = ufl.FacetArea(mesh)
     n = ufl.FacetNormal(mesh)
@@ -182,7 +182,7 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     ds_simpl = ds(marks["simpl"])
     
     a  = ufl.div(ufl.grad(u)) * ufl.div(ufl.grad(du)) * ufl.dx
-    
+
     a -= ufl.avg(ufl.div(ufl.grad(u))) * ufl.jump(ufl.grad(du), n) * ufl.dS
     a -= ufl.avg(ufl.div(ufl.grad(du))) * ufl.jump(ufl.grad(u), n) * ufl.dS
 
@@ -384,7 +384,8 @@ def main():
     N = 60
     p = 2
 
-    PART_CLAMP_BOUNDS[1] = 0.5 + 1.0 / N
+    # PART_CLAMP_BOUNDS[1] = 0.5 + 1.0 / N
+    PART_CLAMP_BOUNDS[1] = 0.6
     print(f"Using part clamp bounds: {PART_CLAMP_BOUNDS}")
 
     cell_type = [
@@ -431,8 +432,9 @@ def main():
     # Create a continuous line through these points
     highlight_line = pv.MultipleLines(points=corner_points)
 
-    for uniform_load in [True, False]:
-        for bc_type in ["Clamped", "SimplySupported", "PartClamp"]:
+    for uniform_load in [True]:#, False]:
+        # for bc_type in ["Clamped", "SimplySupported", "PartClamp"]:
+        for bc_type in ["PartClamp"]:
             
             # Determine base filename prefixes
             prefix = "ul_" if uniform_load else "mms_"

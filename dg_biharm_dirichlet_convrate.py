@@ -68,8 +68,8 @@ for N in [2, 4, 8, 16, 32, 64]:
     g_ddu = v_exact
 
 
-    from dg_optpar import get_dg_penalty_parameters
-    alpha, alpha_boundary = get_dg_penalty_parameters(mesh, alpha_0_val, p)
+    from dg_optpar import get_dg_penalty_parameters_triangle
+    alpha, alpha_boundary = get_dg_penalty_parameters_triangle(mesh, alpha_0_val, p)
     h = ufl.FacetArea(mesh)
     n = ufl.FacetNormal(mesh)
 
