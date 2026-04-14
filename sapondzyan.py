@@ -182,9 +182,11 @@ def DG_biharm(mesh: dfx.mesh.Mesh, p: int, uniform_load: bool, bc_type: str) -> 
     ds_simpl = ds(marks["simpl"])
     
     a  = ufl.div(ufl.grad(u)) * ufl.div(ufl.grad(du)) * ufl.dx
-    a += sigma / h("+") * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
+    
     a -= ufl.avg(ufl.div(ufl.grad(u))) * ufl.jump(ufl.grad(du), n) * ufl.dS
     a -= ufl.avg(ufl.div(ufl.grad(du))) * ufl.jump(ufl.grad(u), n) * ufl.dS
+
+    a += sigma / h("+") * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
 
     L  = f * du * ufl.dx
 

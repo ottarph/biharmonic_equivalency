@@ -1,6 +1,7 @@
 import dolfinx as dfx
 import ufl
-
+import basix
+import numpy as np
 
 def get_dg_penalty_parameters(mesh: dfx.mesh.Mesh, a_val: float, p: int):
     """
@@ -8,6 +9,10 @@ def get_dg_penalty_parameters(mesh: dfx.mesh.Mesh, a_val: float, p: int):
     *Local parameter selection in the C^0 interior penalty method for the biharmonic equation*
     by Bringmann, Carstensen, and Streitberger, 2023.
     """
+    if mesh.basix_cell() == basix.CellType.quadrilateral:
+        return get_dg_penalty_parameters_quadrilateral(mesh, a_val, p)
+        raise ValueError("The local parameter selection is only defined for simplicial meshes for now. Extension to quadrilateral meshes in paper.")
+    
     h = ufl.FacetArea(mesh)
     vol = ufl.CellVolume(mesh)
 
