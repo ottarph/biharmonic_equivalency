@@ -4,32 +4,35 @@ import dolfinx.fem.petsc as dfpetsc
 import ufl
 
 from mpi4py import MPI
-import matplotlib.pyplot as plt
+
+from dg_optpar import get_dg_penalty_parameters_triangle
 
 N = 40
 
 p = 3
 
-BC_type = "Clamped"
-# BC_type = "SimplySupported"
+# BC_type = "Clamped"
+BC_type = "SimplySupported"
 
-UNIFORM_LOAD = True
+UNIFORM_LOAD = False
 
 
 cell_type = [
     dfx.mesh.CellType.triangle,
     dfx.mesh.CellType.quadrilateral,
 ][0]
+assert cell_type == dfx.mesh.CellType.triangle, """Have not added the extra code for the local dg-parameter on quads.
+                                             See the code in dg_biharm_dirichlet_quad_convrate.py for how to do this."""
 square_mesh = dfx.mesh.create_unit_square(MPI.COMM_WORLD, N, N, cell_type=cell_type,
                                           ghost_mode=dfx.mesh.GhostMode.shared_facet)
 
-def L_func(x):
-    return np.logical_not(np.logical_and(
-        np.greater(x[0], 0.5),
-        np.greater(x[1], 0.5)
-    ))
 # def L_func(x):
-#     return np.full(x.shape[1], True, dtype=bool)
+#     return np.logical_not(np.logical_and(
+#         np.greater(x[0], 0.5),
+#         np.greater(x[1], 0.5)
+#     ))
+def L_func(x):
+    return np.full(x.shape[1], True, dtype=bool)
 
 L_entities = dfx.mesh.locate_entities(square_mesh, square_mesh.topology.dim, L_func)
 
@@ -59,15 +62,13 @@ if UNIFORM_LOAD:
     f = dfx.fem.Constant(mesh, 1.0)
     g = dfx.fem.Constant(mesh, 0.0)
 
-# Close to 2e1 gives results that are close to HHJ on simply supported uniform load, 
-# but the parameter has a large effect on the solution. 
-# Note: this was before adding the p-dependence in alpha.
-alpha = dfx.fem.Constant(mesh, 8.0e+0)
+# alpha_0_val needs to be greater than 1.0 for stability, but not too large or the system becomes ill-conditioned.
+alpha_0_val = 2.0
+sigma, sigma_boundary = get_dg_penalty_parameters_triangle(mesh, alpha_0_val, p)
 
 
-h = ufl.CellDiameter(mesh)
+h = ufl.FacetArea(mesh)
 n = ufl.FacetNormal(mesh)
-h_avg = (h("+") + h("-")) / 2.0
 
 
 u = ufl.TrialFunction(Uspace)
@@ -76,7 +77,7 @@ du = ufl.TestFunction(Uspace)
 
 
 a  = ufl.div(ufl.grad(u)) * ufl.div(ufl.grad(du)) * ufl.dx
-a += alpha * p**2 / h_avg * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
+a += sigma / h("+") * ufl.jump(ufl.grad(u), n) * ufl.jump(ufl.grad(du), n) * ufl.dS
 a -= ufl.avg(ufl.div(ufl.grad(u))) * ufl.jump(ufl.grad(du), n) * ufl.dS
 a -= ufl.avg(ufl.div(ufl.grad(du))) * ufl.jump(ufl.grad(u), n) * ufl.dS
 
@@ -87,8 +88,7 @@ if BC_type == "Clamped":
     a += -ufl.div(ufl.grad(u)) * ufl.dot(ufl.grad(du), n) * ufl.ds
     a += -ufl.div(ufl.grad(du)) * ufl.dot(ufl.grad(u), n) * ufl.ds
 
-    beta = alpha / h
-    a += beta * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ufl.ds
+    a += sigma_boundary / h * ufl.dot(ufl.grad(u), n) * ufl.dot(ufl.grad(du), n) * ufl.ds
 
 
 bc_ents = dfx.mesh.exterior_facet_indices(mesh.topology)
@@ -128,22 +128,9 @@ print(f"H1 error: {H1_error:.2e}")
 print(f"{np.abs(uh.x.array[:]).max() = :.2e}")
 
 
-VisSpace = dfx.fem.functionspace(mesh, ("DG", 2))
-vis = dfx.fem.Function(VisSpace)
 
 policy = dfx.io.VTXMeshPolicy.update
-outpath = "output/L_biharmonic_dg.bp"
+outpath = "output/biharmonic_dg.bp"
 writer = dfx.io.VTXWriter(mesh.comm, outpath, [uh], mesh_policy=policy)
-
-outpath_vis = "output/L_biharmonic_dg_vis.bp"
-writer_vis = dfx.io.VTXWriter(mesh.comm, outpath_vis, [vis], mesh_policy=policy)
-
-vis.interpolate(dfx.fem.Expression(ufl.div(ufl.grad(uh)), VisSpace.element.interpolation_points))
-
 writer.write(0)
-writer_vis.write(0)
-
-
-
 writer.close()
-writer_vis.close()
